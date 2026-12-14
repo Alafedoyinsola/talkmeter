@@ -83,19 +83,25 @@
     let ended = false;
 
     // ---------------- media ----------------
+    // Not awaited here: the meter and presence start at once, even while the browser's
+    // camera prompt is still open. The video handshake waits for `mediaReady`.
     let localStream = null;
-    try {
-      localStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
-    } catch {
+    $('#media-note').textContent = 'Allow camera and microphone to start video.';
+    const mediaReady = (async () => {
       try {
-        localStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        $('#media-note').textContent = 'No camera found: joining with audio only.';
+        localStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+        $('#media-note').textContent = '';
       } catch {
-        $('#media-note').textContent = 'No camera or microphone available: you can still see and hear the other side.';
+        try {
+          localStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          $('#media-note').textContent = 'No camera found: joining with audio only.';
+        } catch {
+          $('#media-note').textContent = 'No camera or microphone available: you can still see and hear the other side.';
+        }
       }
-    }
-    if (localStream && localStream.getVideoTracks().length) $('#local').srcObject = localStream;
-    else $('#local').classList.add('hidden');
+      if (localStream && localStream.getVideoTracks().length) $('#local').srcObject = localStream;
+      else $('#local').classList.add('hidden');
+    })();
 
     $('#btn-mic').onclick = (e) => {
       const t = localStream?.getAudioTracks()[0];
@@ -158,7 +164,12 @@
       queued = [];
     }
 
+    // handle signals strictly in order, without blocking the caller
+    let signalChain = Promise.resolve();
+    const queueSignal = (d) => { signalChain = signalChain.then(() => onSignal(d)).catch((e) => console.warn('signal', e)); };
+
     async function onSignal(d) {
+      await mediaReady; // attach our camera/mic before negotiating
       if (!d) return;
       if (d.type === 'hello') {
         if (role === 'student') startOffer();
@@ -185,17 +196,50 @@
 
     // ---------------- presence: heartbeat from a worker (not throttled in background tabs) ----------------
     const beat = () => api('POST', `/api/sessions/${sid}/heartbeat`, auth).catch(() => {});
+    addEventListener('pagehide', () => navigator.sendBeacon(`/api/sessions/${sid}/leave`, JSON.stringify(auth)));
     const worker = new Worker(URL.createObjectURL(new Blob(
       ['setInterval(() => postMessage(0), 4000)'], { type: 'text/javascript' })));
     worker.onmessage = beat;
     beat();
 
     // ---------------- live state ----------------
+    // Preferred: server-sent events. Some proxies (e.g. Cloudflare quick tunnels) hold event streams back,
+    // so if no state arrives within 4s, switch to polling once a second.
     const es = new EventSource(`/api/sessions/${sid}/events?role=${role}&token=${encodeURIComponent(token)}`);
-    es.addEventListener('open', () => signal({ type: 'hello' }));
-    es.addEventListener('signal', (e) => onSignal(JSON.parse(e.data)));
-    es.addEventListener('state', (e) => render(JSON.parse(e.data)));
+    let streaming = false;
+    let polling = false;
+    es.addEventListener('state', (e) => {
+      if (!streaming) {
+        streaming = true;
+        mediaReady.then(() => signal({ type: 'hello' })); // stream works: start the video handshake
+      }
+      render(JSON.parse(e.data));
+    });
+    es.addEventListener('signal', (e) => queueSignal(JSON.parse(e.data)));
+    setTimeout(() => { if (!streaming) startPolling(); }, 4000);
+
+    async function startPolling() {
+      polling = true;
+      es.close();
+      let since = -1;
+      const authQuery = `role=${role}&token=${encodeURIComponent(token)}`;
+      let said = false;
+      while (!ended) {
+        try {
+          const r = await api('GET', `/api/sessions/${sid}/poll?${authQuery}&since=${since}`);
+          since = r.lastSeq;
+          r.signals.forEach(queueSignal); // never blocks the meter
+          if (!said) { said = true; mediaReady.then(() => signal({ type: 'hello' })); }
+          render(r.state);
+        } catch (err) {
+          if (/not found/.test(err.message)) { $('#peer-status').textContent = 'This call does not exist.'; return; }
+        }
+        await new Promise((res) => setTimeout(res, 1000));
+      }
+    }
+
     es.addEventListener('error', async () => {
+      if (polling) return;
       // the session may have finished while we were away
       try {
         const s = await api('GET', `/api/sessions/${sid}`);

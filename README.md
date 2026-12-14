@@ -45,6 +45,16 @@ FIBER_MODE=live npm start
 
 **Public hosting (HTTPS, live mode, systemd services):** see [DEPLOY.md](DEPLOY.md).
 
+**Quick public link from your own PC** (free, no account; only works while the PC is on):
+
+```bash
+cloudflared tunnel --no-autoupdate --protocol http2 --url http://127.0.0.1:3000
+# prints https://<random-words>.trycloudflare.com : a new address each time it starts
+```
+
+Free quick tunnels hold back server-sent events, so the call room automatically switches to polling once a
+second when the event stream stays silent for 4 seconds. The dashboard refreshes every 5 seconds.
+
 ## How billing works
 
 ```

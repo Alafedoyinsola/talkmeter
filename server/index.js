@@ -58,11 +58,15 @@ async function readBody(req) {
 function openSse(req, res) {
   res.writeHead(200, {
     'content-type': 'text/event-stream',
-    'cache-control': 'no-store',
+    // no-transform + identity encoding stop proxies/CDNs (Cloudflare, nginx) from compressing and buffering the stream
+    'cache-control': 'no-cache, no-transform',
+    'content-encoding': 'identity',
     connection: 'keep-alive',
     'x-accel-buffering': 'no',
   });
-  res.write('retry: 2000\n\n');
+  res.flushHeaders?.();
+  // a 2 KB comment pushes the first chunk past proxy buffer thresholds
+  res.write(':' + ' '.repeat(2048) + '\n\nretry: 2000\n\n');
   const send = (event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
   const ping = setInterval(() => res.write(': ping\n\n'), 15000);
   const cleanups = [() => clearInterval(ping)];
@@ -241,10 +245,30 @@ route('GET', '/api/sessions/:id/events', async ({ req, res, params, query }) => 
   return undefined;
 });
 
+route('GET', '/api/sessions/:id/poll', async ({ params, query }) => {
+  const live = sessions.get(params.id);
+  if (!live) {
+    // finished and evicted from memory: report the final state so the page can show the receipt
+    const row = db.sessionById(params.id);
+    if (!row) throw new HttpError(404, 'session not found');
+    return { state: sessions.viewFromDb(row, db.tutorById(row.tutor_id)?.name ?? 'Tutor'), signals: [], lastSeq: 0 };
+  }
+  const role = authRole(live, query.get('role'), query.get('token'));
+  sessions.heartbeat(live, role);
+  return sessions.poll(live, role, Number(query.get('since') ?? -1));
+});
+
 route('POST', '/api/sessions/:id/heartbeat', async ({ params, body }) => {
   const s = liveSessionOr404(params.id);
   sessions.heartbeat(s, authRole(s, body.role, body.token));
   return { status: s.status };
+});
+
+// sent by navigator.sendBeacon when the call page closes: stop billing right away
+route('POST', '/api/sessions/:id/leave', async ({ params, body }) => {
+  const s = liveSessionOr404(params.id);
+  s.presence[authRole(s, body.role, body.token)] = 0;
+  return { ok: true };
 });
 
 route('POST', '/api/sessions/:id/signal', async ({ params, body }) => {

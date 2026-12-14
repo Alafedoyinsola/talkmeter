@@ -135,6 +135,18 @@ try {
     assert.equal(s.pauseReason, 'peer_away');
   });
 
+  // polling path (used when a proxy holds back the event stream)
+  const cursor = await api('GET', `/api/sessions/${sessionId}/poll?role=tutor&token=${key}&since=-1`);
+  await api('POST', `/api/sessions/${sessionId}/signal`, { role: 'student', token, data: { type: 'ping', n: 1 } });
+  const polled = await api('GET', `/api/sessions/${sessionId}/poll?role=tutor&token=${key}&since=${cursor.lastSeq}`);
+  const own = await api('GET', `/api/sessions/${sessionId}/poll?role=student&token=${token}&since=${cursor.lastSeq}`);
+  check('polling delivers state and only new signals meant for you', () => {
+    assert.equal(cursor.signals.length, 0);
+    assert.deepEqual(polled.signals, [{ type: 'ping', n: 1 }]);
+    assert.equal(own.signals.length, 0);
+    assert.equal(polled.state.id, sessionId);
+  });
+
   s = await api('POST', `/api/sessions/${sessionId}/end`, { role: 'student', token });
   const receipt = await api('GET', `/api/sessions/${sessionId}`);
   check('hang-up ends call; receipt lists every payment', () => {

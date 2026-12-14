@@ -272,8 +272,10 @@ export class SessionManager {
     send('state', this.view(s));
     return () => {
       s.subs.delete(sub);
-      // tab closed: stop billing now instead of waiting for the heartbeat timeout
-      if (![...s.subs].some((x) => x.role === role)) s.presence[role] = 0;
+      // tab closed: stop billing now instead of waiting for the heartbeat timeout.
+      // Not if that browser is polling instead (proxies may report a dropped stream late).
+      const pollingNow = Date.now() - (s.lastPoll?.[role] ?? 0) < 3000;
+      if (!pollingNow && ![...s.subs].some((x) => x.role === role)) s.presence[role] = 0;
     };
   }
 
@@ -284,6 +286,22 @@ export class SessionManager {
 
   relaySignal(s, fromRole, data) {
     for (const sub of s.subs) if (sub.role !== fromRole) sub.send('signal', data);
+    // also queue it for clients that poll (proxies such as Cloudflare quick tunnels can buffer event streams)
+    const to = fromRole === 'student' ? 'tutor' : 'student';
+    s.signalSeq = (s.signalSeq ?? 0) + 1;
+    s.signalQueue ??= { student: [], tutor: [] };
+    const q = s.signalQueue[to];
+    q.push({ seq: s.signalSeq, data });
+    if (q.length > 200) q.splice(0, q.length - 200);
+  }
+
+  // polling alternative to the event stream: state + signals newer than `since` (-1 = just the cursor)
+  poll(s, role, since) {
+    s.lastPoll ??= {};
+    s.lastPoll[role] = Date.now();
+    const lastSeq = s.signalSeq ?? 0;
+    const signals = since < 0 ? [] : (s.signalQueue?.[role] ?? []).filter((x) => x.seq > since).map((x) => x.data);
+    return { state: this.view(s), signals, lastSeq };
   }
 
   subscribeTutor(tutorId, send) {

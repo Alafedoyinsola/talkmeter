@@ -116,7 +116,7 @@
     });
     es.addEventListener('payment', soon);
     es.addEventListener('session_update', soon);
-    setInterval(refresh, 15000);
+    setInterval(refresh, 5000); // also covers proxies that hold back the event stream
   </script>
 </body>
 </html>
