@@ -4,7 +4,7 @@
   "description": "Pay-per-second video calls for independent tutors, settled over Fiber Network.",
   "type": "module",
   "private": true,
-  "engines": { "node": ">=22.13" },
+  "engines": { "node": ">=24" },
   "scripts": {
     "start": "node server/index.js",
     "dev": "node --watch server/index.js",

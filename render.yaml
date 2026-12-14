@@ -1,0 +1,19 @@
+# Render Blueprint: hosted TalkMeter demo (free plan, no card needed).
+# Runs in demo mode: payments are simulated and every page shows a "Demo mode" badge.
+# Real Fiber payments need the two Fiber nodes (see README.md / DEPLOY.md).
+services:
+  - type: web
+    name: talkmeter
+    runtime: node
+    plan: free
+    buildCommand: "true"
+    startCommand: node server/index.js
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: FIBER_MODE
+        value: mock
+      - key: MOCK_START_BALANCE_CKB
+        value: "50"
