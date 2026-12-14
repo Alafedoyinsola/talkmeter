@@ -8,6 +8,17 @@ connection, and billing stops. No invoices, no platform cut, and a no-show costs
 
 Built for *Show Me the Use Case: Fiber Network Product Hackathon* (CKBoost, Dec 2026).
 
+## Hosted demo
+
+**https://talkmeter.onrender.com** runs in demo mode (simulated payments; every page says so).
+Real Fiber testnet payments are shown in the demo video and can be run locally (see Live mode below).
+
+- Free hosting: the first visit after ~15 minutes idle takes up to a minute to wake up.
+- Data resets whenever the service restarts, so try the whole flow in one sitting:
+  1. Create a tutor link on the home page.
+  2. Open the student link in a second window (or another device) and start the call.
+  3. Join from the tutor dashboard, watch the meter and payments, then hang up for the receipt.
+
 ## Quick start (demo mode, no Fiber nodes needed)
 
 Requires Node.js 22.13+ (uses the built-in `node:sqlite`; no npm dependencies).
