@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Call — TalkMeter</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/"><span class="brand-mark">⏱</span>TalkMeter</a>
+    <span class="faint" id="call-title"></span>
+    <span class="spacer"></span>
+    <span id="mode-badge" class="mode-badge">…</span>
+  </header>
+
+  <main style="max-width:1280px">
+    <div class="call-layout">
+      <section>
+        <div class="stage">
+          <video id="remote" autoplay playsinline></video>
+          <div class="placeholder" id="placeholder">
+            <div>
+              <span class="avatar lg" id="peer-avatar">?</span>
+              <div id="peer-status">Connecting…</div>
+            </div>
+          </div>
+          <video id="local" autoplay playsinline muted></video>
+        </div>
+        <div class="controls">
+          <button class="btn secondary" id="btn-mic">Mute</button>
+          <button class="btn secondary" id="btn-cam">Camera off</button>
+          <button class="btn danger" id="btn-end">Hang up</button>
+        </div>
+        <p class="faint" id="media-note" style="text-align:center;margin-top:.6rem"></p>
+      </section>
+
+      <aside class="card meter">
+        <div class="meter-head">
+          <h3 style="margin:0" id="meter-title">Payment meter</h3>
+          <span class="status-pill" id="status">…</span>
+        </div>
+
+        <div>
+          <div class="faint" id="paid-label">Paid so far</div>
+          <div class="big-number" id="paid">0<small>CKB</small></div>
+        </div>
+
+        <div>
+          <div style="display:flex;justify-content:space-between" class="faint">
+            <span>Paid-for time left in this slice</span><span class="mono" id="slice-left"></span>
+          </div>
+          <div class="slice-bar"><div id="slice-fill"></div></div>
+        </div>
+
+        <dl class="kv">
+          <dt>Talk time</dt><dd id="elapsed">0:00</dd>
+          <dt>Rate</dt><dd id="rate">—</dd>
+          <dt>Payments</dt><dd id="count">0</dd>
+          <dt id="balance-label">Balance</dt><dd id="balance">—</dd>
+          <dt id="left-label">Time left</dt><dd id="time-left">—</dd>
+        </dl>
+
+        <div id="notice" class="callout hidden"></div>
+
+        <div>
+          <div class="faint" style="margin-bottom:.35rem">Fiber payments</div>
+          <ul class="feed" id="feed"><li class="faint" style="background:none">No payments yet</li></ul>
+        </div>
+      </aside>
+    </div>
+  </main>
+
+  <script type="module">
+    import { api, $, esc, ckb, duration, initials, shortHash, params, loadConfig } from '/common.js';
+
+    const cfg = await loadConfig();
+    const sid = params.get('s');
+    const role = params.get('role') === 'tutor' ? 'tutor' : 'student';
+    const token = params.get('token');
+    const auth = { role, token };
+    let state = null;
+    let ended = false;
+
+    // ---------------- media ----------------
+    let localStream = null;
+    try {
+      localStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+    } catch {
+      try {
+        localStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        $('#media-note').textContent = 'No camera found: joining with audio only.';
+      } catch {
+        $('#media-note').textContent = 'No camera or microphone available: you can still see and hear the other side.';
+      }
+    }
+    if (localStream && localStream.getVideoTracks().length) $('#local').srcObject = localStream;
+    else $('#local').classList.add('hidden');
+
+    $('#btn-mic').onclick = (e) => {
+      const t = localStream?.getAudioTracks()[0];
+      if (!t) return;
+      t.enabled = !t.enabled;
+      e.target.textContent = t.enabled ? 'Mute' : 'Unmute';
+    };
+    $('#btn-cam').onclick = (e) => {
+      const t = localStream?.getVideoTracks()[0];
+      if (!t) return;
+      t.enabled = !t.enabled;
+      e.target.textContent = t.enabled ? 'Camera off' : 'Camera on';
+    };
+
+    // ---------------- WebRTC (server relays signalling over SSE) ----------------
+    const ICE = [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }];
+    let pc = null;
+    let offerId = 0;
+    let lastOfferAt = 0;
+    let queued = [];
+
+    const signal = (data) => api('POST', `/api/sessions/${sid}/signal`, { ...auth, data }).catch(() => {});
+
+    function newPeer() {
+      pc?.close();
+      queued = [];
+      const p = new RTCPeerConnection({ iceServers: ICE });
+      if (localStream) localStream.getTracks().forEach((t) => p.addTrack(t, localStream));
+      else {
+        p.addTransceiver('audio', { direction: 'recvonly' });
+        p.addTransceiver('video', { direction: 'recvonly' });
+      }
+      p.ontrack = (e) => {
+        $('#remote').srcObject = e.streams[0];
+        $('#placeholder').classList.add('hidden');
+      };
+      p.onicecandidate = (e) => e.candidate && signal({ type: 'candidate', candidate: e.candidate });
+      p.onconnectionstatechange = () => {
+        if (['failed', 'disconnected', 'closed'].includes(p.connectionState) && p === pc) {
+          $('#placeholder').classList.remove('hidden');
+          $('#peer-status').textContent = 'Video connection lost — reconnecting…';
+          if (role === 'student' && p.connectionState === 'failed') startOffer();
+        }
+      };
+      pc = p;
+      return p;
+    }
+
+    async function startOffer() {
+      if (Date.now() - lastOfferAt < 1000) return; // debounce duplicate hellos
+      lastOfferAt = Date.now();
+      const id = ++offerId;
+      const p = newPeer();
+      await p.setLocalDescription(await p.createOffer());
+      signal({ type: 'offer', id, sdp: p.localDescription });
+    }
+
+    async function flush() {
+      for (const c of queued) await pc.addIceCandidate(c).catch(() => {});
+      queued = [];
+    }
+
+    async function onSignal(d) {
+      if (!d) return;
+      if (d.type === 'hello') {
+        if (role === 'student') startOffer();
+        else signal({ type: 'hello-ack' });
+      } else if (d.type === 'hello-ack' && role === 'student') {
+        startOffer();
+      } else if (d.type === 'offer' && role === 'tutor') {
+        const p = newPeer();
+        await p.setRemoteDescription(d.sdp);
+        await flush();
+        await p.setLocalDescription(await p.createAnswer());
+        signal({ type: 'answer', id: d.id, sdp: p.localDescription });
+      } else if (d.type === 'answer' && role === 'student') {
+        if (d.id !== offerId || pc?.signalingState !== 'have-local-offer') return;
+        await pc.setRemoteDescription(d.sdp);
+        await flush();
+      } else if (d.type === 'candidate') {
+        if (pc?.remoteDescription) await pc.addIceCandidate(d.candidate).catch(() => {});
+        else queued.push(d.candidate);
+      } else if (d.type === 'bye') {
+        $('#placeholder').classList.remove('hidden');
+      }
+    }
+
+    // ---------------- presence: heartbeat from a worker (not throttled in background tabs) ----------------
+    const beat = () => api('POST', `/api/sessions/${sid}/heartbeat`, auth).catch(() => {});
+    const worker = new Worker(URL.createObjectURL(new Blob(
+      ['setInterval(() => postMessage(0), 4000)'], { type: 'text/javascript' })));
+    worker.onmessage = beat;
+    beat();
+
+    // ---------------- live state ----------------
+    const es = new EventSource(`/api/sessions/${sid}/events?role=${role}&token=${encodeURIComponent(token)}`);
+    es.addEventListener('open', () => signal({ type: 'hello' }));
+    es.addEventListener('signal', (e) => onSignal(JSON.parse(e.data)));
+    es.addEventListener('state', (e) => render(JSON.parse(e.data)));
+    es.addEventListener('error', async () => {
+      // the session may have finished while we were away
+      try {
+        const s = await api('GET', `/api/sessions/${sid}`);
+        if (s.status === 'ended') render(s);
+      } catch (err) {
+        if (/not found/.test(err.message)) { es.close(); $('#peer-status').textContent = 'This call does not exist.'; }
+      }
+    });
+
+    let lastCount = 0;
+    function render(s) {
+      const first = !state;
+      state = s;
+      const otherName = role === 'student' ? s.tutorName : s.studentName;
+      if (first) {
+        $('#call-title').textContent = `${s.studentName} ↔ ${s.tutorName}`;
+        $('#peer-avatar').textContent = initials(otherName);
+        $('#rate').textContent = `${ckb(s.rateShannonsPerMin)} CKB/min`;
+        if (role === 'tutor') {
+          $('#paid-label').textContent = 'Earned this call';
+          $('#balance-label').textContent = "Student's balance";
+          $('#left-label').textContent = 'Student can afford';
+        }
+      }
+
+      // status pill
+      const pill = $('#status');
+      const labels = {
+        waiting: role === 'student' ? `Waiting for ${s.tutorName}` : 'Waiting for student',
+        active: 'Live · billing',
+        ended: 'Call ended',
+        peer_away: 'Paused · participant away',
+        low_balance: 'Paused · low balance',
+        payment_failed: 'Paused · payment problem',
+      };
+      pill.className = 'status-pill ' + s.status;
+      pill.textContent = s.status === 'paused' ? labels[s.pauseReason] : labels[s.status];
+
+      const hasVideo = !!$('#remote').srcObject?.getVideoTracks().some((t) => t.readyState === 'live' && !t.muted);
+      if (!s.presence[role === 'student' ? 'tutor' : 'student']) {
+        $('#placeholder').classList.remove('hidden');
+        $('#peer-status').textContent = s.status === 'waiting'
+          ? `Waiting for ${otherName} to join… nothing is charged until they do.`
+          : s.status === 'ended' ? 'Call ended.' : `${otherName} is away — billing paused.`;
+      } else if (!hasVideo) {
+        $('#placeholder').classList.remove('hidden');
+        $('#peer-status').textContent = `${otherName} is on the call (no video)`;
+      }
+
+      // numbers
+      $('#paid').innerHTML = `${ckb(s.paid)}<small>CKB</small>`;
+      $('#elapsed').textContent = duration(s.activeSeconds);
+      $('#count').textContent = s.paymentCount;
+      $('#balance').textContent = s.balance === null ? '—' : `${ckb(s.balance)} CKB`;
+      if (s.balance !== null && BigInt(s.rateShannonsPerMin) > 0n) {
+        const secs = Number((BigInt(s.balance) * 60n) / BigInt(s.rateShannonsPerMin));
+        $('#time-left').textContent = duration(secs);
+      }
+      const sliceStart = s.coveredSeconds - s.tickSeconds;
+      const used = Math.min(s.tickSeconds, Math.max(0, s.activeSeconds - sliceStart));
+      const left = s.coveredSeconds ? s.tickSeconds - used : 0;
+      $('#slice-fill').style.width = (s.coveredSeconds ? (left / s.tickSeconds) * 100 : 0) + '%';
+      $('#slice-left').textContent = `${left}s`;
+
+      if (s.paymentCount > lastCount) {
+        $('#paid').classList.remove('flash');
+        void $('#paid').offsetWidth;
+        $('#paid').classList.add('flash');
+        lastCount = s.paymentCount;
+      }
+
+      // feed
+      if (s.recentPayments.length) {
+        $('#feed').innerHTML = s.recentPayments.map((p) => `
+          <li class="${p.status === 'Success' ? '' : 'fail'}">
+            <span>${p.status === 'Success' ? '✓' : '✕'} ${esc(shortHash(p.hash))}</span>
+            <span>${p.status === 'Success' ? '+' : ''}${ckb(p.amount)} CKB</span>
+          </li>`).join('');
+      }
+
+      renderNotice(s);
+
+      if (s.status === 'ended' && !ended) {
+        ended = true;
+        es.close();
+        worker.terminate();
+        pc?.close();
+        localStream?.getTracks().forEach((t) => t.stop());
+        setTimeout(() => (location.href = receiptUrl()), 1200);
+      }
+    }
+
+    let noticeKey = '';
+    function renderNotice(s) {
+      const n = $('#notice');
+      const oneMin = BigInt(s.rateShannonsPerMin);
+      const low = s.status === 'active' && s.balance !== null && BigInt(s.balance) < oneMin;
+      // only rebuild when the situation changes, so buttons are not replaced mid-click
+      const key = `${s.status}|${s.pauseReason}|${s.lastError}|${low}`;
+      if (key === noticeKey) return;
+      noticeKey = key;
+      n.className = 'callout hidden';
+      if (s.status === 'paused' && s.pauseReason === 'low_balance') {
+        n.className = 'callout warn';
+        n.innerHTML = role === 'student'
+          ? `Your channel balance has run out. Top up to keep talking.
+             <div style="margin-top:.6rem;display:flex;gap:.5rem">
+               ${cfg.mode === 'mock' ? '<button class="btn small" id="topup">Top up 10 CKB</button>' : ''}
+               <button class="btn small secondary" id="resume">Resume</button></div>
+             ${cfg.mode === 'live' ? '<div class="faint" style="margin-top:.4rem">Live mode: fund a larger channel, then press Resume.</div>' : ''}`
+          : 'The student is out of balance. Billing is paused until they top up, so you are not working unpaid.';
+      } else if (s.status === 'paused' && s.pauseReason === 'payment_failed') {
+        n.className = 'callout bad';
+        n.innerHTML = `A payment didn't go through${s.lastError ? `: <span class="mono">${esc(s.lastError)}</span>` : ''}.
+          Billing is paused. <div style="margin-top:.6rem"><button class="btn small" id="resume">Retry</button></div>`;
+      } else if (low && role === 'student') {
+        n.className = 'callout warn';
+        n.textContent = 'Less than a minute of balance left.';
+      } else if (s.status === 'ended') {
+        n.className = 'callout';
+        n.textContent = 'Call ended. Opening your receipt…';
+      }
+      $('#topup')?.addEventListener('click', async () => {
+        await api('POST', '/api/wallet/topup', { amountCkb: 10 });
+        await api('POST', `/api/sessions/${sid}/resume`, auth);
+      });
+      $('#resume')?.addEventListener('click', () => api('POST', `/api/sessions/${sid}/resume`, auth).catch((e) => alert(e.message)));
+    }
+
+    function receiptUrl() {
+      return `/receipt?s=${encodeURIComponent(sid)}` + (role === 'tutor' ? `&key=${encodeURIComponent(token)}` : '');
+    }
+
+    $('#btn-end').onclick = async () => {
+      if (!confirm('End the call?')) return;
+      signal({ type: 'bye' });
+      try { render(await api('POST', `/api/sessions/${sid}/end`, auth)); }
+      catch { location.href = receiptUrl(); }
+    };
+  </script>
+</body>
+</html>

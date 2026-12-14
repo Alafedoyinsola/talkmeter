@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dashboard — TalkMeter</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/"><span class="brand-mark">⏱</span>TalkMeter</a>
+    <span class="spacer"></span>
+    <span id="mode-badge" class="mode-badge">…</span>
+  </header>
+
+  <main>
+    <div id="incoming"></div>
+
+    <div style="display:flex;align-items:end;justify-content:space-between;gap:1rem;flex-wrap:wrap;margin-bottom:1.2rem">
+      <div>
+        <div class="faint">Tutor dashboard</div>
+        <h1 style="font-size:2rem;margin:0" id="tutor-name">…</h1>
+      </div>
+      <div class="rate-pill" id="tutor-rate"></div>
+    </div>
+
+    <div id="welcome" class="callout hidden" style="margin-bottom:1rem">
+      Your tutor link is ready. <strong>Bookmark this page.</strong> Its address is your private key to this dashboard.
+    </div>
+
+    <div class="card" style="margin-bottom:1.2rem">
+      <label for="share">Share this link with students</label>
+      <div class="copy-row">
+        <input id="share" readonly>
+        <button class="btn secondary" id="copy">Copy</button>
+      </div>
+    </div>
+
+    <div class="grid-3" style="margin-bottom:1.2rem">
+      <div class="card stat"><div class="label">Earned today</div><div class="value" id="today">—</div></div>
+      <div class="card stat"><div class="label">Earned all-time</div><div class="value" id="total">—</div></div>
+      <div class="card stat"><div class="label">Channel balance</div><div class="value" id="channel">—</div></div>
+    </div>
+
+    <div class="card">
+      <h2>Calls</h2>
+      <table>
+        <thead><tr><th>When</th><th>Student</th><th>Status</th><th class="num">Talk time</th><th class="num">Earned</th><th></th></tr></thead>
+        <tbody id="sessions"><tr><td colspan="6" class="faint">Loading…</td></tr></tbody>
+      </table>
+    </div>
+  </main>
+
+  <script type="module">
+    import { api, $, esc, ckb, duration, params, loadConfig, copyText, END_REASONS } from '/common.js';
+
+    await loadConfig();
+    const key = params.get('key');
+    if (!key) location.href = '/';
+    localStorage.setItem('talkmeter:tutorKey', key);
+    if (params.get('new')) $('#welcome').classList.remove('hidden');
+
+    const joinUrl = (sessionId) => `/call?s=${encodeURIComponent(sessionId)}&role=tutor&token=${encodeURIComponent(key)}`;
+
+    async function refresh() {
+      let d;
+      try {
+        d = await api('GET', '/api/dashboard?key=' + encodeURIComponent(key));
+      } catch (e) {
+        document.querySelector('main').innerHTML = `<div class="card"><h2>Dashboard not found</h2><p class="muted">${esc(e.message)}</p></div>`;
+        localStorage.removeItem('talkmeter:tutorKey');
+        throw e;
+      }
+      document.title = `${d.tutor.name} — TalkMeter`;
+      $('#tutor-name').textContent = d.tutor.name;
+      $('#tutor-rate').textContent = `${ckb(d.tutor.rateShannonsPerMin)} CKB/min`;
+      $('#share').value = `${location.origin}/tutor?id=${d.tutor.id}`;
+      $('#today').textContent = ckb(d.earnings.today) + ' CKB';
+      $('#total').textContent = ckb(d.earnings.total) + ' CKB';
+      $('#channel').textContent = d.channelBalance === null ? '—' : ckb(d.channelBalance) + ' CKB';
+
+      $('#sessions').innerHTML = d.sessions.length ? d.sessions.map((s) => {
+        const live = s.status !== 'ended';
+        const status = live ? (s.status === 'waiting' ? 'Ringing' : s.status === 'active' ? 'In call' : 'Paused') : (END_REASONS[s.endReason] || 'Ended');
+        return `<tr>
+          <td class="mono">${new Date(s.createdAt).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}</td>
+          <td>${esc(s.studentName)}</td>
+          <td>${esc(status)}</td>
+          <td class="num">${duration(s.activeSeconds)}</td>
+          <td class="num">${ckb(s.paid)}</td>
+          <td class="num">${live
+            ? `<a class="btn small" href="${joinUrl(s.id)}">Join</a>`
+            : `<a href="/receipt?s=${encodeURIComponent(s.id)}&key=${encodeURIComponent(key)}">Receipt</a>`}</td>
+        </tr>`;
+      }).join('') : '<tr><td colspan="6" class="faint">No calls yet. Share your link to get started.</td></tr>';
+
+      const ringing = d.sessions.filter((s) => s.status === 'waiting');
+      $('#incoming').innerHTML = ringing.map((s) => `
+        <div class="incoming">
+          <span class="avatar" style="background:rgba(255,255,255,.2);color:#fff">📞</span>
+          <div><strong>${esc(s.studentName)}</strong> is waiting for you<br><span style="opacity:.85;font-size:.9rem">Billing starts when you join</span></div>
+          <a class="btn" href="${joinUrl(s.id)}">Join call</a>
+        </div>`).join('');
+    }
+
+    $('#copy').onclick = (e) => copyText($('#share').value, e.target);
+    await refresh();
+
+    // live updates: incoming calls and payments
+    let pending = null;
+    const soon = () => { clearTimeout(pending); pending = setTimeout(refresh, 300); };
+    const es = new EventSource('/api/dashboard/events?key=' + encodeURIComponent(key));
+    es.addEventListener('incoming_call', () => {
+      soon();
+      document.title = '📞 Incoming call — TalkMeter';
+    });
+    es.addEventListener('payment', soon);
+    es.addEventListener('session_update', soon);
+    setInterval(refresh, 15000);
+  </script>
+</body>
+</html>

@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Receipt — TalkMeter</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/"><span class="brand-mark">⏱</span>TalkMeter</a>
+    <span class="spacer"></span>
+    <span id="mode-badge" class="mode-badge">…</span>
+  </header>
+
+  <main>
+    <div class="card receipt" id="receipt"><p class="faint">Loading…</p></div>
+  </main>
+
+  <script type="module">
+    import { api, $, esc, ckb, duration, shortHash, params, loadConfig, END_REASONS } from '/common.js';
+
+    const cfg = await loadConfig();
+    const sid = params.get('s');
+    const key = params.get('key');
+    const s = await api('GET', '/api/sessions/' + encodeURIComponent(sid || ''));
+    const ok = s.payments.filter((p) => p.status === 'Success');
+    const failed = s.payments.length - ok.length;
+    const fees = ok.reduce((a, p) => a + BigInt(p.fee), 0n);
+    const when = new Date(s.startedAt || s.createdAt).toLocaleString();
+
+    $('#receipt').innerHTML = `
+      <div class="total">
+        <div class="faint">${esc(s.studentName)} → ${esc(s.tutorName)}</div>
+        <div class="big-number" style="margin:.4rem 0">${ckb(s.paid, 8)}<small>CKB</small></div>
+        <div class="muted">${duration(s.activeSeconds)} of talk time · ${esc(END_REASONS[s.endReason] || s.status)}</div>
+      </div>
+      <dl class="kv" style="margin-bottom:1.4rem">
+        <dt>Date</dt><dd>${esc(when)}</dd>
+        <dt>Rate</dt><dd>${ckb(s.rateShannonsPerMin)} CKB/min</dd>
+        <dt>Billing</dt><dd>${ckb(s.tickAmount)} CKB per ${s.tickSeconds}s, paid in advance</dd>
+        <dt>Successful payments</dt><dd>${ok.length}</dd>
+        ${failed ? `<dt>Failed attempts (not charged)</dt><dd>${failed}</dd>` : ''}
+        <dt>Network fees</dt><dd>${ckb(fees, 8)} CKB</dd>
+        <dt>Paid for, not used</dt><dd>${Math.max(0, s.coveredSeconds - s.activeSeconds)}s</dd>
+        <dt>Settled over</dt><dd>${cfg.mode === 'live' ? 'Fiber Network (CKB testnet)' : 'Simulated (demo mode)'}</dd>
+      </dl>
+      <details ${ok.length <= 12 ? 'open' : ''}>
+        <summary style="cursor:pointer;font-weight:600;margin-bottom:.6rem">Every payment (${s.payments.length})</summary>
+        <table>
+          <thead><tr><th>Time</th><th>Payment hash</th><th class="num">Amount</th><th>Status</th></tr></thead>
+          <tbody>${s.payments.map((p) => `
+            <tr>
+              <td class="mono">${new Date(p.at).toLocaleTimeString()}</td>
+              <td class="mono" title="${esc(p.hash)}">${esc(shortHash(p.hash))}</td>
+              <td class="num">${ckb(p.amount, 8)}</td>
+              <td>${p.status === 'Success' ? '✓' : `<span style="color:var(--bad)" title="${esc(p.error || '')}">${esc(p.status)}</span>`}</td>
+            </tr>`).join('') || '<tr><td colspan="4" class="faint">No payments: nothing was charged.</td></tr>'}
+          </tbody>
+        </table>
+      </details>
+      <div style="display:flex;gap:.6rem;margin-top:1.4rem;flex-wrap:wrap">
+        ${key ? `<a class="btn" href="/dashboard?key=${encodeURIComponent(key)}">Back to dashboard</a>`
+              : `<a class="btn" href="/tutor?id=${encodeURIComponent(s.tutorId)}">Call ${esc(s.tutorName)} again</a>`}
+        <button class="btn secondary" onclick="window.print()">Print</button>
+      </div>`;
+  </script>
+</body>
+</html>

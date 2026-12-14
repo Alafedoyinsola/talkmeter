@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Book a call — TalkMeter</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/"><span class="brand-mark">⏱</span>TalkMeter</a>
+    <span class="spacer"></span>
+    <span id="mode-badge" class="mode-badge">…</span>
+  </header>
+
+  <main class="narrow">
+    <div class="card" id="profile">
+      <p class="faint">Loading…</p>
+    </div>
+  </main>
+
+  <script type="module">
+    import { api, $, esc, ckb, initials, params, loadConfig } from '/common.js';
+
+    const cfg = await loadConfig();
+    const id = params.get('id');
+    let tutor;
+    try {
+      tutor = await api('GET', '/api/tutors/' + encodeURIComponent(id || ''));
+    } catch (e) {
+      $('#profile').innerHTML = `<h2>Tutor not found</h2><p class="muted">Check the link, or <a href="/">browse tutors</a>.</p>`;
+      throw e;
+    }
+    let wallet = null;
+    try { wallet = await api('GET', '/api/wallet'); } catch { /* node offline */ }
+
+    const perSlice = (BigInt(tutor.rateShannonsPerMin) * BigInt(cfg.tickSeconds)) / 60n;
+    document.title = `Call ${tutor.name} — TalkMeter`;
+    $('#profile').innerHTML = `
+      <div style="display:flex;gap:1rem;align-items:center;margin-bottom:1.2rem">
+        <span class="avatar lg">${esc(initials(tutor.name))}</span>
+        <div>
+          <h1 style="font-size:1.8rem;margin:0">${esc(tutor.name)}</h1>
+          <div class="muted">${esc(tutor.headline || 'Tutor')}</div>
+        </div>
+      </div>
+      <dl class="kv" style="margin:0 0 1.2rem">
+        <dt>Rate</dt><dd>${ckb(tutor.rateShannonsPerMin)} CKB / min</dd>
+        <dt>Billed</dt><dd>${ckb(perSlice)} CKB every ${cfg.tickSeconds}s</dd>
+        <dt>Your channel balance</dt><dd>${wallet ? ckb(wallet.student) + ' CKB' : '—'}</dd>
+        <dt>Talk time it covers</dt><dd>${wallet ? Math.floor(Number(BigInt(wallet.student) / BigInt(tutor.rateShannonsPerMin))) + ' min' : '—'}</dd>
+      </dl>
+      <div class="callout" style="margin-bottom:1.2rem">
+        You only pay while you're <strong>both</strong> on the call. If ${esc(tutor.name.split(' ')[0])} doesn't join,
+        you pay nothing.
+      </div>
+      <form id="start-form">
+        <div class="field">
+          <label for="student">Your name</label>
+          <input id="student" maxlength="60" required placeholder="Your name">
+        </div>
+        <button class="btn block" type="submit">Start call</button>
+        <p class="error" id="err"></p>
+      </form>`;
+
+    $('#student').value = localStorage.getItem('talkmeter:studentName') || '';
+    $('#start-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const name = $('#student').value.trim();
+      localStorage.setItem('talkmeter:studentName', name);
+      e.submitter.disabled = true;
+      try {
+        const { sessionId, token } = await api('POST', '/api/sessions', { tutorId: tutor.id, studentName: name });
+        location.href = `/call?s=${encodeURIComponent(sessionId)}&role=student&token=${encodeURIComponent(token)}`;
+      } catch (err) {
+        $('#err').textContent = err.message;
+        e.submitter.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>

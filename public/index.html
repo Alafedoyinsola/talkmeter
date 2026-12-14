@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TalkMeter — pay-per-second lessons on Fiber</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/"><span class="brand-mark">⏱</span>TalkMeter</a>
+    <span class="spacer"></span>
+    <a id="my-dashboard" class="btn secondary small hidden" href="#">My dashboard</a>
+    <span id="mode-badge" class="mode-badge">…</span>
+  </header>
+
+  <main>
+    <section class="hero">
+      <h1>Get paid every second<br>you teach.</h1>
+      <p class="lead">TalkMeter is a video-call room for independent tutors. Your student pays by the second
+        while the call runs, over Fiber Network. No invoices, no chasing payments, no 15–30% platform cut,
+        and a no-show costs nobody anything.</p>
+    </section>
+
+    <div class="grid-2">
+      <section class="card">
+        <h2>Start teaching</h2>
+        <p class="muted">Set your rate and get a link to share with students.</p>
+        <form id="tutor-form">
+          <div class="field">
+            <label for="name">Your name</label>
+            <input id="name" name="name" maxlength="60" required placeholder="Ada Okafor">
+          </div>
+          <div class="field">
+            <label for="headline">What you teach</label>
+            <input id="headline" name="headline" maxlength="140" placeholder="Conversational English · IELTS speaking">
+          </div>
+          <div class="field">
+            <label for="rate">Rate per minute</label>
+            <div class="input-suffix">
+              <input id="rate" name="rate" type="number" min="0.01" max="100" step="0.01" value="1" required>
+              <span>CKB / min</span>
+            </div>
+            <p class="faint" id="rate-hint"></p>
+          </div>
+          <button class="btn block" type="submit">Create my tutor link</button>
+          <p class="error" id="form-error"></p>
+        </form>
+      </section>
+
+      <section>
+        <div class="card" style="margin-bottom:1.5rem">
+          <h2>How it works</h2>
+          <ol class="steps">
+            <li><div><strong>Share your link.</strong> <span class="muted">Students see your rate up front.</span></div></li>
+            <li><div><strong>The meter runs only while you're both on the call.</strong>
+              <span class="muted">Payment goes in small slices, each one paid before that time starts.</span></div></li>
+            <li><div><strong>Hang up and it stops.</strong> <span class="muted">Close the tab, lose Wi-Fi or end the call, and payment stops within seconds.</span></div></li>
+          </ol>
+        </div>
+        <div class="card">
+          <h2>Tutors</h2>
+          <div class="tutor-list" id="tutor-list"><p class="faint">Loading…</p></div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script type="module">
+    import { api, $, esc, ckb, initials, loadConfig } from '/common.js';
+
+    const cfg = await loadConfig();
+    const savedKey = localStorage.getItem('talkmeter:tutorKey');
+    if (savedKey) {
+      const a = $('#my-dashboard');
+      a.href = '/dashboard?key=' + encodeURIComponent(savedKey);
+      a.classList.remove('hidden');
+    }
+
+    const hint = () => {
+      const r = Number($('#rate').value) || 0;
+      $('#rate-hint').textContent = `= ${(r * 60).toFixed(2)} CKB per hour · paid every ${cfg.tickSeconds}s (${(Math.floor(r * cfg.tickSeconds / 60 * 1e4) / 1e4).toFixed(4)} CKB per slice)`;
+    };
+    $('#rate').addEventListener('input', hint);
+    hint();
+
+    $('#tutor-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      $('#form-error').textContent = '';
+      const btn = e.submitter;
+      btn.disabled = true;
+      try {
+        const { key } = await api('POST', '/api/tutors', {
+          name: $('#name').value,
+          headline: $('#headline').value,
+          rateCkbPerMin: Number($('#rate').value),
+        });
+        localStorage.setItem('talkmeter:tutorKey', key);
+        location.href = '/dashboard?key=' + encodeURIComponent(key) + '&new=1';
+      } catch (err) {
+        $('#form-error').textContent = err.message;
+        btn.disabled = false;
+      }
+    });
+
+    const tutors = await api('GET', '/api/tutors');
+    $('#tutor-list').innerHTML = tutors.length
+      ? tutors.map((t) => `
+          <a class="tutor-row" href="/tutor?id=${encodeURIComponent(t.id)}">
+            <span class="avatar">${esc(initials(t.name))}</span>
+            <span><strong>${esc(t.name)}</strong><br><span class="faint">${esc(t.headline || 'Tutor')}</span></span>
+            <span class="rate-pill">${ckb(t.rateShannonsPerMin)} CKB/min</span>
+          </a>`).join('')
+      : '<p class="faint">No tutors yet. Create the first one.</p>';
+  </script>
+</body>
+</html>

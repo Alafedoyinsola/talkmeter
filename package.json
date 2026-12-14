@@ -1,0 +1,16 @@
+{
+  "name": "talkmeter",
+  "version": "0.1.0",
+  "description": "Pay-per-second video calls for independent tutors, settled over Fiber Network.",
+  "type": "module",
+  "private": true,
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "node --watch server/index.js",
+    "smoke": "node scripts/smoke-test.js",
+    "fiber:status": "node scripts/fiber-status.js",
+    "fiber:open-channel": "node scripts/open-channel.js",
+    "fiber:test-payment": "node scripts/test-payment.js"
+  }
+}
